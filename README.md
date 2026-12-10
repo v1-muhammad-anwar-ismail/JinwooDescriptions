@@ -21,7 +21,7 @@ Tersedia dalam dua versi yang mendukung **Windows** maupun **Linux**:
   - Mengambil 6 pasang screenshot (Full-Res + Thumbnail lebar 500px) via `ffmpeg` di rentang aman 35%–65% durasi, lalu membersihkan folder sementara otomatis.
 - **7 Hosting Gambar + Auto-Fallback + Session Auto-Skip**:
   1. `Catbox.moe`
-  2. `FreeImage.host` (`iili.io`) — mendukung login akun lewat `freeimage_account.txt`
+  2. `FreeImage.host` (`iili.io`) - mendukung login akun lewat `freeimage_account.txt`
   3. `Lewd.pics`
   4. `Pomf2` (`pomf2.lain.la`)
   5. `Sxcu.net`
