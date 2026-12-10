@@ -1,0 +1,8 @@
+# ==============================================================================
+# KONFIGURASI API KEY TOKYO TOSHOKAN (OPSIONAL)
+# ==============================================================================
+# Salin file ini menjadi `tokyotosho_key.txt` lalu tempel API key Anda (1 baris).
+# Bisa juga diatur lewat environment variable TOKYOTOSHO_API_KEY.
+# ==============================================================================
+
+# your-tokyo-toshokan-api-key-here

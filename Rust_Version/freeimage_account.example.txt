@@ -1,0 +1,10 @@
+# ==============================================================================
+# KONFIGURASI AKUN FREEIMAGE.HOST (OPSIONAL - MENGHINDARI LIMIT GUEST HARIAN)
+# ==============================================================================
+# Salin file ini menjadi `freeimage_account.txt` dan isi kredensial akun Anda.
+# Bisa juga diatur lewat environment variable FREEIMAGE_USERNAME / FREEIMAGE_PASSWORD,
+# atau FREEIMAGE_COOKIE / FREEIMAGE_AUTH_TOKEN.
+# ==============================================================================
+
+# username=your_username
+# password=your_password

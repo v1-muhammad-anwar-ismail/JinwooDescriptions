@@ -1,0 +1,8 @@
+# ==============================================================================
+# KONFIGURASI API KEY IMGBB (OPSIONAL)
+# ==============================================================================
+# Salin file ini menjadi `imgbb_key.txt`, lalu tempel 32 karakter API Key ImgBB
+# Anda di bawah ini (1 baris). Bisa juga via environment variable IMGBB_API_KEY.
+# ==============================================================================
+
+# your-imgbb-api-key-here

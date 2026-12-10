@@ -1,0 +1,45 @@
+# Build & OS outputs
+/Rust_Version/target/
+*.exe
+*.dll
+*.so
+*.dylib
+*.pdb
+*.rs.bk
+
+# Secrets, keys, credentials, and private configs (NEVER COMMIT)
+.env
+.env.*
+config.json
+*.key
+*.pem
+*.bin
+imgbb_key.txt
+freeimage_account.txt
+tokyotosho_key.txt
+*_key.txt
+*_account.txt
+*_cookies.txt
+*_session.json
+
+# Logs, user media, and generated outputs
+*.log
+*.torrent
+*.mp4
+*.mkv
+*.avi
+*.webm
+*.jpg
+*.jpeg
+*.png
+*_nyaa.md
+*_description.md
+/Go_Version/File Hasil Encode Mkv/
+/Go_Version/File Hasil Encode Mp4/
+
+# Local scratch / debug files
+/Go_Version/Error.txt
+/Go_Version/dummy.txt
+/Go_Version/new_php.html
+/Go_Version/Panduan_Upload_Nyaa.md
+/Go_Version/test_ping.jpg

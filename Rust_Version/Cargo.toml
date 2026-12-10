@@ -1,0 +1,50 @@
+[package]
+name = "jinwoo_description"
+version = "2.0.0"
+edition = "2021"
+description = "JinwooDescription - Anime Release Description & Screenshot Automator (Rust Edition)"
+
+[[bin]]
+name = "JinwooDescription"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0"
+chrono = "0.4"
+colored = "2.2"
+indicatif = "0.17"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "multipart", "json", "charset", "http2"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+urlencoding = "2.1"
+
+[target.'cfg(windows)'.dependencies]
+reqwest = { version = "0.12", features = ["default-tls", "system-proxy"] }
+winapi = { version = "0.3.9", features = [
+    "combaseapi",
+    "consoleapi",
+    "impl-default",
+    "objbase",
+    "processenv",
+    "shellapi",
+    "shobjidl",
+    "shobjidl_core",
+    "shtypes",
+    "unknwnbase",
+    "winbase",
+    "wincon",
+    "winerror",
+    "winnls",
+    "winnt",
+    "winuser",
+    "wtypesbase",
+] }
+
+[target.'cfg(not(windows))'.dependencies]
+reqwest = { version = "0.12", features = ["rustls-tls", "system-proxy"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
