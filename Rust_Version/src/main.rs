@@ -16,7 +16,9 @@ use chrono::Local;
 
 use crate::markdown::{build_markdown, resolve_release_title, UploadedShot};
 use crate::parser::parse_media;
-use crate::screenshot::{take_screenshots, upload_by_server_with_session, ImageProvider, UploadSession};
+use crate::screenshot::{
+    take_screenshots, upload_by_server_with_session, ImageProvider, UploadSession,
+};
 use crate::tokyotoshokan::{
     get_tokyo_tosho_api_key, submit_to_tokyo_toshokan, upload_torrent_to_filebin,
 };
@@ -222,10 +224,7 @@ fn collect_video_files(targets: &[PathBuf]) -> Vec<PathBuf> {
                     files.extend(dir_videos);
                 }
                 Err(e) => {
-                    ui::print_error(&format!(
-                        "Gagal membaca folder {}: {e}",
-                        target.display()
-                    ));
+                    ui::print_error(&format!("Gagal membaca folder {}: {e}", target.display()));
                 }
             }
         } else if is_supported_video(target) {
@@ -293,7 +292,10 @@ fn process_single_video<R: BufRead>(
     ui::print_video_header(idx, total, file);
 
     println!();
-    ui::print_sub_prompt("Masukkan Judul Anime", "(Kosongkan = otomatis dari nama file)");
+    ui::print_sub_prompt(
+        "Masukkan Judul Anime",
+        "(Kosongkan = otomatis dari nama file)",
+    );
     let custom_title = read_line_trimmed(reader).unwrap_or_default();
 
     ui::print_sub_prompt(
@@ -448,8 +450,14 @@ fn process_single_video<R: BufRead>(
     let default_md_name = format!("{base_name}_description.md");
     let initial_save_dir = file.parent().or(last_dir.as_deref());
 
-    let (saved_md_path, history_path) =
-        save_markdown_interactive(file, initial_save_dir, &default_md_name, &md_content, &all_full_urls, reader);
+    let (saved_md_path, history_path) = save_markdown_interactive(
+        file,
+        initial_save_dir,
+        &default_md_name,
+        &md_content,
+        &all_full_urls,
+        reader,
+    );
 
     // 6. Opsional Upload ke Tokyo Toshokan (bisa Drag & Drop atau Open File Dialog Windows!)
     let (torrent_url_opt, tt_resp_opt) = handle_tokyo_toshokan(
@@ -542,10 +550,7 @@ fn save_markdown_interactive<R: BufRead>(
                 let out_file = out_dir.join(default_md_name);
                 match fs::write(&out_file, md_content.as_bytes()) {
                     Ok(()) => {
-                        ui::print_success(&format!(
-                            "Markdown disimpan ke: {}",
-                            out_file.display()
-                        ));
+                        ui::print_success(&format!("Markdown disimpan ke: {}", out_file.display()));
                         let hist = save_history(&out_dir, video_file, full_urls);
                         return (Some(out_file), hist);
                     }
@@ -568,10 +573,7 @@ fn save_markdown_interactive<R: BufRead>(
                 }
                 match fs::write(&out_file, md_content.as_bytes()) {
                     Ok(()) => {
-                        ui::print_success(&format!(
-                            "Markdown disimpan ke: {}",
-                            out_file.display()
-                        ));
+                        ui::print_success(&format!("Markdown disimpan ke: {}", out_file.display()));
                         let hist = save_history(
                             out_file.parent().unwrap_or_else(|| Path::new(".")),
                             video_file,
@@ -644,7 +646,9 @@ fn handle_tokyo_toshokan<R: BufRead>(
         return (None, None);
     }
 
-    let torrent_path = if matches!(lower.as_str(), "open" | "browse" | "1" | "o") && !Path::new(&cleaned).exists() {
+    let torrent_path = if matches!(lower.as_str(), "open" | "browse" | "1" | "o")
+        && !Path::new(&cleaned).exists()
+    {
         match win_dialog::pick_torrent_file(video_file.parent().or(initial_dir)) {
             Ok(Some(p)) => p,
             Ok(None) => {
@@ -683,7 +687,9 @@ fn handle_tokyo_toshokan<R: BufRead>(
     };
 
     let Some(api_key) = get_tokyo_tosho_api_key() else {
-        ui::print_error("API key Tokyo Toshokan belum diisi di tokyotosho_key.txt atau env TOKYOTOSHO_API_KEY.");
+        ui::print_error(
+            "API key Tokyo Toshokan belum diisi di tokyotosho_key.txt atau env TOKYOTOSHO_API_KEY.",
+        );
         return (Some(torrent_url), None);
     };
 
@@ -695,7 +701,9 @@ fn handle_tokyo_toshokan<R: BufRead>(
     match submit_to_tokyo_toshokan(&torrent_url, &tt_comment, custom_url, &api_key) {
         Ok(resp) => {
             sp_tt.finish_and_clear();
-            ui::print_success(&format!("Berhasil dipublikasikan ke Tokyo Toshokan! ({resp})"));
+            ui::print_success(&format!(
+                "Berhasil dipublikasikan ke Tokyo Toshokan! ({resp})"
+            ));
             (Some(torrent_url), Some(resp))
         }
         Err(e) => {

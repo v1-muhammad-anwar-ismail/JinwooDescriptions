@@ -1,0 +1,190 @@
+name: Build & Publish Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Tag versi release (mis. v2.0.0)"
+        required: true
+        default: "v2.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-rust:
+    name: Rust (${{ matrix.target_name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target_name: windows-x86_64
+            bin_ext: .exe
+            archive_ext: zip
+          - os: ubuntu-latest
+            target_name: linux-x86_64
+            bin_ext: ""
+            archive_ext: tar.gz
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run unit tests (Rust)
+        working-directory: Rust_Version
+        run: cargo test --locked
+
+      - name: Build release binary (Rust)
+        working-directory: Rust_Version
+        run: cargo build --release --locked
+
+      - name: Package Rust release artifacts (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/bundle | Out-Null
+          $rawName = "JinwooDescription-rust-${{ matrix.target_name }}.exe"
+          Copy-Item "Rust_Version/target/release/JinwooDescription.exe" "dist/$rawName"
+          Copy-Item "Rust_Version/target/release/JinwooDescription.exe" "dist/bundle/JinwooDescription.exe"
+          Copy-Item "README.md" "dist/bundle/"
+          Copy-Item "Rust_Version/*.example.txt" "dist/bundle/"
+          Compress-Archive -Path "dist/bundle/*" -DestinationPath "dist/JinwooDescription-rust-${{ matrix.target_name }}.zip" -Force
+          Remove-Item "dist/bundle" -Recurse -Force
+
+      - name: Package Rust release artifacts (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          mkdir -p dist/bundle
+          RAW_NAME="JinwooDescription-rust-${{ matrix.target_name }}"
+          cp "Rust_Version/target/release/JinwooDescription" "dist/${RAW_NAME}"
+          chmod +x "dist/${RAW_NAME}"
+          cp "Rust_Version/target/release/JinwooDescription" "dist/bundle/JinwooDescription"
+          chmod +x "dist/bundle/JinwooDescription"
+          cp README.md dist/bundle/
+          cp Rust_Version/*.example.txt dist/bundle/
+          tar -czf "dist/JinwooDescription-rust-${{ matrix.target_name }}.tar.gz" -C dist/bundle .
+          rm -rf dist/bundle
+
+      - name: Upload Rust artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-${{ matrix.target_name }}
+          path: dist/*
+
+  build-go:
+    name: Go (${{ matrix.target_name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: windows
+            goarch: amd64
+            target_name: windows-x86_64
+            bin_ext: .exe
+            archive_ext: zip
+          - goos: linux
+            goarch: amd64
+            target_name: linux-x86_64
+            bin_ext: ""
+            archive_ext: tar.gz
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: Go_Version/go.mod
+
+      - name: Vet and build (Go)
+        working-directory: Go_Version
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+        run: |
+          go vet ./...
+          mkdir -p ../dist/bundle
+          OUT_BIN="JinwooDescription-go-${{ matrix.target_name }}${{ matrix.bin_ext }}"
+          go build -trimpath -ldflags="-s -w" -o "../dist/${OUT_BIN}" .
+          cp "../dist/${OUT_BIN}" "../dist/bundle/JinwooDescription${{ matrix.bin_ext }}"
+
+      - name: Package Go release artifacts
+        shell: bash
+        run: |
+          cp README.md dist/bundle/
+          cp Go_Version/*.example.txt dist/bundle/
+          if [ "${{ matrix.archive_ext }}" = "zip" ]; then
+            (cd dist/bundle && zip -r "../JinwooDescription-go-${{ matrix.target_name }}.zip" .)
+          else
+            chmod +x dist/bundle/JinwooDescription dist/JinwooDescription-go-${{ matrix.target_name }}
+            tar -czf "dist/JinwooDescription-go-${{ matrix.target_name }}.tar.gz" -C dist/bundle .
+          fi
+          rm -rf dist/bundle
+
+      - name: Upload Go artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-${{ matrix.target_name }}
+          path: dist/*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-rust, build-go]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="${{ github.event.inputs.tag_name }}"
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            if ! git rev-parse "$TAG" >/dev/null 2>&1; then
+              git tag "$TAG"
+              git push origin "$TAG"
+            fi
+          fi
+
+          cat <<EOF > release_notes.md
+          ### JinwooDescriptions ${TAG}
+
+          Build otomatis untuk **Windows (x86_64)** dan **Linux (x86_64)**:
+          - **Rust Edition (Direkomendasikan)**: \`JinwooDescription-rust-windows-x86_64.exe\` / \`.zip\` dan \`JinwooDescription-rust-linux-x86_64\` / \`.tar.gz\`
+          - **Go Edition**: \`JinwooDescription-go-windows-x86_64.exe\` / \`.zip\` dan \`JinwooDescription-go-linux-x86_64\` / \`.tar.gz\`
+
+          > **Catatan:** Pastikan \`ffmpeg\` dan \`ffprobe\` tersedia di folder aplikasi atau \`PATH\`. Untuk Linux desktop, install \`zenity\` (GNOME/XFCE) atau \`kdialog\` (KDE) untuk dialog Open/Save OS.
+          EOF
+          sed -i 's/^          //' release_notes.md
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "JinwooDescriptions ${TAG}" \
+              --notes-file release_notes.md
+          fi
