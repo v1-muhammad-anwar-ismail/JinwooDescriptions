@@ -3,8 +3,8 @@
 Automator deskripsi rilis video anime (`.mp4` / `.mkv`), pengambil screenshot otomatis dengan 7 hosting provider + auto-fallback & session auto-skip, serta integrasi upload `.torrent` ke Tokyo Toshokan.
 
 Tersedia dalam dua versi yang mendukung **Windows** maupun **Linux**:
-- **`Rust_Version/`** — Edisi utama modern dengan CLI berwarna (TrueColor), spinner/progress bar, dialog OS bawaan (Windows Explorer COM / Linux Zenity & KDialog), serta auto-skip sesi saat host gambar mengalami gangguan global.
-- **`Go_Version/`** — Edisi Go lintas platform (Windows & Linux) dengan dependensi zero-third-party.
+- **`Rust_Version/`** - Edisi utama modern dengan CLI berwarna (TrueColor), spinner/progress bar, dialog OS bawaan (Windows Explorer COM / Linux Zenity & KDialog), serta auto-skip sesi saat host gambar mengalami gangguan global.
+- **`Go_Version/`** - Edisi Go lintas platform (Windows & Linux) dengan dependensi zero-third-party.
 
 ---
 
