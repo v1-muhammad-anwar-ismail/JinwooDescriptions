@@ -26,7 +26,7 @@ Tersedia dalam dua versi yang mendukung **Windows** maupun **Linux**:
   4. `Pomf2` (`pomf2.lain.la`)
   5. `Sxcu.net`
   6. `x0.at`
-  7. `ImgBB` — memerlukan `imgbb_key.txt`
+  7. `ImgBB` - memerlukan `imgbb_key.txt`
 
 ---
 
