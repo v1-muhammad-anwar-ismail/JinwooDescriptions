@@ -80,7 +80,7 @@ pub struct MediaMetadata {
 }
 
 /// Mencari file pendukung (binary seperti ffmpeg/ffprobe atau config seperti imgbb_key.txt)
-/// di folder executable, working directory, folder saudara, atau `~/.config/jinwoodescription` (Linux).
+/// di folder executable, working directory, atau `~/.config/jinwoodescription` (Linux).
 pub fn find_bundled_file(file_name: &str) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
 
@@ -88,7 +88,6 @@ pub fn find_bundled_file(file_name: &str) -> Option<PathBuf> {
         if let Some(exe_dir) = exe_path.parent() {
             candidates.push(exe_dir.join(file_name));
             for rel in ["..", "../..", "../../.."] {
-                candidates.push(exe_dir.join(rel).join("Go_Version").join(file_name));
                 candidates.push(exe_dir.join(rel).join("Rust_Version").join(file_name));
             }
         }
@@ -97,7 +96,6 @@ pub fn find_bundled_file(file_name: &str) -> Option<PathBuf> {
     if let Ok(cwd) = env::current_dir() {
         candidates.push(cwd.join(file_name));
         for rel in ["..", "../.."] {
-            candidates.push(cwd.join(rel).join("Go_Version").join(file_name));
             candidates.push(cwd.join(rel).join("Rust_Version").join(file_name));
         }
     }
@@ -242,7 +240,7 @@ mod tests {
     fn test_real_ffprobe_and_bundled_tools_when_available() {
         let ffprobe = resolve_tool_binary("ffprobe");
         let ffmpeg = resolve_tool_binary("ffmpeg");
-        let sample = Path::new("../Go_Version/File Hasil Encode Mp4/JinwooStream-KATOSS_S2-07-1080p-DubJP-SubID.mp4");
+        let sample = Path::new("../File Hasil Encode Mkv/JinwooStream-KATOSS_S2-07-1080p-DubJPEN-MultiSub.mkv");
         let has_ffprobe = ffprobe.is_file()
             || Command::new(&ffprobe)
                 .arg("-version")

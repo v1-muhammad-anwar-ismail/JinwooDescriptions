@@ -1,24 +1,24 @@
 # JinwooDescriptions
 
-Automator deskripsi rilis video anime (`.mp4` / `.mkv`), pengambil screenshot otomatis dengan 7 hosting provider + auto-fallback & session auto-skip, serta integrasi upload `.torrent` ke Tokyo Toshokan.
-
-Tersedia dalam dua versi yang mendukung **Windows** maupun **Linux**:
-- **`Rust_Version/`** - Edisi utama modern dengan CLI berwarna (TrueColor), spinner/progress bar, dialog OS bawaan (Windows Explorer COM / Linux Zenity & KDialog), serta auto-skip sesi saat host gambar mengalami gangguan global.
-- **`Go_Version/`** - Edisi Go lintas platform (Windows & Linux) dengan dependensi zero-third-party.
+Automator deskripsi rilis anime (`.mkv`) berbasis Rust yang mendukung **Windows** dan **Linux**, dengan deteksi otomatis Season & Episode, pemilihan banyak folder sekaligus, 7 hosting gambar dengan auto-fallback & session auto-skip, serta aksi **When Done** untuk proses unattended.
 
 ---
 
 ## Fitur Utama
 
 - **Cross-Platform (Windows & Linux)**:
-  - **Windows**: Dialog Open File, Folder Picker, dan Save As bawaan Windows (`IFileOpenDialog` / `IFileSaveDialog` pada Rust, WinForms pada Go).
+  - **Windows**: Dialog Open File (`.mkv`), Multi-Folder Picker, dan Output Folder Picker bawaan Windows (`IFileOpenDialog`).
   - **Linux**: Mendukung **Zenity** (GNOME/GTK) dan **KDialog** (KDE Plasma), serta fallback input path manual di terminal untuk sesi headless/SSH.
-- **Drag & Drop + Native Open/Save**:
-  - Seret langsung file video (`.mp4`/`.mkv`) atau folder ke terminal / executable (mendukung kutip CMD/Windows Terminal, `& '...'` PowerShell, maupun URI `file:///...` pada Linux desktop).
-  - Simpan hasil `.md` ke folder dan nama file mana pun melalui dialog **Save File** (`<nama_video>_description.md` sebagai default).
-- **Ekstraksi Metadata & Screenshot Otomatis**:
-  - Membaca resolusi, codec, durasi, track audio, dan subtitle via `ffprobe`.
-  - Mengambil 6 pasang screenshot (Full-Res + Thumbnail lebar 500px) via `ffmpeg` di rentang aman 35%–65% durasi, lalu membersihkan folder sementara otomatis.
+- **Multi-Folder Batch & Scan Sub-Folder `*_Mkv`**:
+  - Bisa memilih banyak file `.mkv` atau banyak folder sekaligus lewat menu `[2]` maupun Drag & Drop (mendukung kutip CMD/Windows Terminal, `& '...'` PowerShell, maupun URI `file:///...` pada Linux desktop).
+  - Otomatis memindai sub-folder berakhiran `_Mkv` dan hanya memproses file `.mkv`.
+- **Deteksi Otomatis Seri, Season & Episode**:
+  - Folder/file tanpa token `S2`/`S3`/dst. otomatis dikenali sebagai **Season 1** (`# Judul Anime Episode 1`).
+  - Folder/file dengan `S2`, `S3`, dst. otomatis dikenali sebagai **Season 2**, **Season 3**, dst. (`# Judul Anime Season 2 Episode 1`).
+  - Nomor episode otomatis diambil dari nama file video `.mkv`.
+- **Mode Otomatis Penuh + When Done**:
+  - Seluruh input (Judul Anime per seri, Provider Upload, Folder Penyimpanan, dan aksi When Done) ditanyakan di awal.
+  - Setelah dimulai, seluruh episode diproses dan disimpan otomatis sebagai `<Judul Episode>.md` di folder tujuan, lalu menjalankan aksi **When Done** (`Do nothing`, `Shutdown`, `Sleep`, `Hibernate`, `Lock System`, `Log off`, atau `Quit JinwooDescriptions`).
 - **7 Hosting Gambar + Auto-Fallback + Session Auto-Skip**:
   1. `Catbox.moe`
   2. `FreeImage.host` (`iili.io`) - mendukung login akun lewat `freeimage_account.txt`
@@ -33,7 +33,7 @@ Tersedia dalam dua versi yang mendukung **Windows** maupun **Linux**:
 ## Persyaratan Sistem
 
 1. **`ffmpeg` dan `ffprobe`** tersedia di folder aplikasi atau di `PATH` sistem:
-   - **Windows**: letakkan `ffmpeg.exe` dan `ffprobe.exe` di folder aplikasi atau tambahkan ke `PATH`.
+   - **Windows**: letakkan `ffmpeg.exe` dan `ffprobe.exe` di sebelah `JinwooDescription.exe` atau tambahkan ke `PATH`.
    - **Linux (Arch/CachyOS)**: `sudo pacman -S ffmpeg`
    - **Linux (Fedora)**: `sudo dnf install ffmpeg` (via RPM Fusion)
    - **Linux (Ubuntu/Debian/Pop!_OS)**: `sudo apt install ffmpeg`
@@ -49,7 +49,6 @@ Salin file `.example.txt` sesuai kebutuhan lalu hilangkan `.example` (jangan per
 
 - **`imgbb_key.txt`** (atau env `IMGBB_API_KEY`): API key ImgBB jika ingin memakai server #7.
 - **`freeimage_account.txt`** (atau env `FREEIMAGE_USERNAME` & `FREEIMAGE_PASSWORD`): akun FreeImage.host agar tidak terkena limit harian tamu.
-- **`tokyotosho_key.txt`** (atau env `TOKYOTOSHO_API_KEY`): API key Tokyo Toshokan untuk fitur upload `.torrent` opsional.
 
 Pada Linux, file konfigurasi juga otomatis dicari di `~/.config/jinwoodescription/`.
 
@@ -57,15 +56,8 @@ Pada Linux, file konfigurasi juga otomatis dicari di `~/.config/jinwoodescriptio
 
 ## Cara Build & Menjalankan
 
-### Rust Version (Direkomendasikan)
 ```bash
 cd Rust_Version
 cargo build --release
 ./target/release/JinwooDescription   # atau JinwooDescription.exe di Windows
-```
-
-### Go Version
-```bash
-cd Go_Version
-go build -o JinwooDescription .      # atau -o JinwooDescription.exe di Windows
 ```

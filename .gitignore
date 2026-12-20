@@ -1,5 +1,7 @@
 # Build & OS outputs
 /Rust_Version/target/
+/Rust_Version/JinwooDescription
+/Rust_Version/JinwooDescription-linux*
 *.exe
 *.dll
 *.so
@@ -7,7 +9,8 @@
 *.pdb
 *.rs.bk
 
-# Secrets, keys, credentials, and private configs (NEVER COMMIT)
+# Local encoding tools & secrets (NEVER COMMIT)
+/Encoding_Tools/
 .env
 .env.*
 config.json
@@ -16,7 +19,6 @@ config.json
 *.bin
 imgbb_key.txt
 freeimage_account.txt
-tokyotosho_key.txt
 *_key.txt
 *_account.txt
 *_cookies.txt
@@ -32,14 +34,8 @@ tokyotosho_key.txt
 *.jpg
 *.jpeg
 *.png
-*_nyaa.md
-*_description.md
-/Go_Version/File Hasil Encode Mkv/
-/Go_Version/File Hasil Encode Mp4/
-
-# Local scratch / debug files
-/Go_Version/Error.txt
-/Go_Version/dummy.txt
-/Go_Version/new_php.html
-/Go_Version/Panduan_Upload_Nyaa.md
-/Go_Version/test_ping.jpg
+*.md
+!README.md
+!docs/*.md
+/File Hasil Encode Mkv/
+/File Hasil Encode Mp4/

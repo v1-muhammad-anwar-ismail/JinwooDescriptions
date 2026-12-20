@@ -1,10 +1,11 @@
 mod markdown;
 mod parser;
 mod screenshot;
-mod tokyotoshokan;
 mod ui;
+mod when_done;
 mod win_dialog;
 
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, Write};
@@ -14,17 +15,21 @@ use std::time::Duration;
 
 use chrono::Local;
 
-use crate::markdown::{build_markdown, resolve_release_title, UploadedShot};
+use crate::markdown::{
+    build_markdown, detect_video_identity, format_episode_title, sanitize_filename, UploadedShot,
+    VideoIdentity,
+};
 use crate::parser::parse_media;
-use crate::screenshot::{
-    take_screenshots, upload_by_server_with_session, ImageProvider, UploadSession,
-};
-use crate::tokyotoshokan::{
-    get_tokyo_tosho_api_key, submit_to_tokyo_toshokan, upload_torrent_to_filebin,
-};
+use crate::screenshot::{take_screenshots, upload_by_server_with_session, ImageProvider, UploadSession};
+use crate::when_done::{execute_when_done, WhenDoneAction};
 
-const DEFAULT_STREAM_URL: &str = "https://v1.jinwoostream.lol";
 const SCREENSHOT_COUNT: usize = 6;
+
+#[derive(Debug, Clone)]
+struct VideoJob {
+    path: PathBuf,
+    identity: VideoIdentity,
+}
 
 fn main() {
     ui::init_console();
@@ -48,7 +53,9 @@ fn main() {
 
     if !initial_targets.is_empty() {
         update_last_dir(&initial_targets[0], &mut last_dir);
-        process_targets(&initial_targets, &mut reader, &mut last_dir);
+        if process_batch(&initial_targets, &mut reader, &mut last_dir) {
+            return;
+        }
     }
 
     loop {
@@ -72,41 +79,54 @@ fn main() {
             break;
         }
 
-        // Cek path eksisting terlebih dahulu supaya nama folder/file bernama "1"/"2" tidak tertukar menu.
         let as_path = PathBuf::from(&cleaned);
         if as_path.exists() {
             update_last_dir(&as_path, &mut last_dir);
-            process_targets(&[as_path], &mut reader, &mut last_dir);
+            if process_batch(&[as_path], &mut reader, &mut last_dir) {
+                break;
+            }
             continue;
         }
 
         match lower.as_str() {
             "1" | "o" | "open" | "file" => {
-                ui::print_info("Membuka Dialog File OS (bisa pilih 1 atau banyak video)...");
+                ui::print_info("Membuka Dialog File OS (bisa pilih 1 atau banyak file .mkv)...");
                 match win_dialog::pick_video_files(last_dir.as_deref()) {
                     Ok(Some(paths)) => {
                         if let Some(first) = paths.first() {
                             update_last_dir(first, &mut last_dir);
                         }
-                        process_targets(&paths, &mut reader, &mut last_dir);
+                        if process_batch(&paths, &mut reader, &mut last_dir) {
+                            break;
+                        }
                     }
                     Ok(None) => ui::print_warning("Pemilihan file video dibatalkan."),
                     Err(e) => ui::print_error(&format!("Gagal membuka dialog file: {e}")),
                 }
             }
             "2" | "f" | "folder" | "dir" => {
-                ui::print_info("Membuka Dialog Folder OS...");
-                match win_dialog::pick_folder(last_dir.as_deref()) {
-                    Ok(Some(dir_path)) => {
-                        update_last_dir(&dir_path, &mut last_dir);
-                        process_targets(&[dir_path], &mut reader, &mut last_dir);
+                ui::print_info("Membuka Dialog Folder OS (bisa pilih 1 atau banyak folder sekaligus)...");
+                match win_dialog::pick_folders(last_dir.as_deref()) {
+                    Ok(Some(dir_paths)) => {
+                        if let Some(first) = dir_paths.first() {
+                            update_last_dir(first, &mut last_dir);
+                        }
+                        if process_batch(&dir_paths, &mut reader, &mut last_dir) {
+                            break;
+                        }
                     }
                     Ok(None) => ui::print_warning("Pemilihan folder dibatalkan."),
                     Err(e) => ui::print_error(&format!("Gagal membuka dialog folder: {e}")),
                 }
             }
             _ => {
-                process_targets(&[as_path], &mut reader, &mut last_dir);
+                let multi_targets = parse_drag_drop_targets(&raw);
+                if let Some(first) = multi_targets.first() {
+                    update_last_dir(first, &mut last_dir);
+                }
+                if process_batch(&multi_targets, &mut reader, &mut last_dir) {
+                    break;
+                }
             }
         }
     }
@@ -149,6 +169,61 @@ fn parse_cli_targets(args: &[String]) -> Vec<PathBuf> {
     targets
 }
 
+/// Memisahkan input baris yang berisi satu atau banyak path hasil Drag & Drop (mis. `"D:\A" "D:\B"`).
+pub fn parse_drag_drop_targets(raw: &str) -> Vec<PathBuf> {
+    let single = clean_drag_drop_input(raw);
+    if !single.is_empty() && Path::new(&single).exists() {
+        return vec![PathBuf::from(single)];
+    }
+
+    let trimmed = raw.trim();
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let mut quote_char: Option<char> = None;
+
+    for ch in trimmed.chars() {
+        match quote_char {
+            Some(q) => {
+                if ch == q {
+                    quote_char = None;
+                } else {
+                    cur.push(ch);
+                }
+            }
+            None => {
+                if ch == '"' || ch == '\'' {
+                    quote_char = Some(ch);
+                } else if ch.is_whitespace() {
+                    if !cur.is_empty() {
+                        if cur != "&" {
+                            tokens.push(cur.clone());
+                        }
+                        cur.clear();
+                    }
+                } else {
+                    cur.push(ch);
+                }
+            }
+        }
+    }
+    if !cur.is_empty() && cur != "&" {
+        tokens.push(cur);
+    }
+
+    let paths: Vec<PathBuf> = tokens
+        .into_iter()
+        .map(|t| clean_drag_drop_input(&t))
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect();
+
+    if paths.is_empty() && !single.is_empty() {
+        vec![PathBuf::from(single)]
+    } else {
+        paths
+    }
+}
+
 /// Membersihkan input drag & drop dari tanda kutip, prefix `& '...'` PowerShell,
 /// serta URI `file:///...` / backslash-escaped spaces di terminal Linux.
 pub fn clean_drag_drop_input(raw: &str) -> String {
@@ -175,11 +250,14 @@ pub fn clean_drag_drop_input(raw: &str) -> String {
     if let Some(uri_rest) = owned.strip_prefix("file://") {
         let path_part = uri_rest.strip_prefix("localhost").unwrap_or(uri_rest);
         if let Ok(decoded) = urlencoding::decode(path_part) {
+            #[cfg(windows)]
             let mut decoded_str = decoded.into_owned();
             #[cfg(windows)]
             if decoded_str.starts_with('/') && decoded_str.as_bytes().get(2) == Some(&b':') {
                 decoded_str.remove(0);
             }
+            #[cfg(not(windows))]
+            let decoded_str = decoded.into_owned();
             owned = decoded_str;
         }
     }
@@ -196,15 +274,36 @@ pub fn clean_drag_drop_input(raw: &str) -> String {
         .to_string()
 }
 
-fn is_supported_video(path: &Path) -> bool {
+fn is_mkv_video(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
-        .map(|ext| matches!(ext.to_ascii_lowercase().as_str(), "mp4" | "mkv"))
+        .map(|ext| ext.eq_ignore_ascii_case("mkv"))
         .unwrap_or(false)
 }
 
-fn collect_video_files(targets: &[PathBuf]) -> Vec<PathBuf> {
+fn collect_mkv_in_dir(dir: &Path, out: &mut Vec<PathBuf>) {
+    if let Ok(entries) = fs::read_dir(dir) {
+        let mut videos: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && is_mkv_video(p))
+            .collect();
+        videos.sort();
+        out.extend(videos);
+    }
+}
+
+/// Mengumpulkan seluruh file `.mkv` dari daftar file/folder.
+/// Jika folder terpilih berisi sub-folder `*_Mkv`, sistem otomatis memindai sub-folder tersebut.
+fn collect_mkv_videos(targets: &[PathBuf]) -> Vec<PathBuf> {
+    let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut files = Vec::new();
+
+    let mut push_unique = |p: PathBuf| {
+        if seen.insert(p.clone()) {
+            files.push(p);
+        }
+    };
 
     for target in targets {
         let Ok(meta) = fs::metadata(target) else {
@@ -213,25 +312,59 @@ fn collect_video_files(targets: &[PathBuf]) -> Vec<PathBuf> {
         };
 
         if meta.is_dir() {
-            match fs::read_dir(target) {
-                Ok(entries) => {
-                    let mut dir_videos: Vec<PathBuf> = entries
-                        .flatten()
-                        .map(|e| e.path())
-                        .filter(|p| p.is_file() && is_supported_video(p))
-                        .collect();
-                    dir_videos.sort();
-                    files.extend(dir_videos);
-                }
-                Err(e) => {
-                    ui::print_error(&format!("Gagal membaca folder {}: {e}", target.display()));
+            let mut direct_mkvs = Vec::new();
+            collect_mkv_in_dir(target, &mut direct_mkvs);
+            for p in direct_mkvs {
+                push_unique(p);
+            }
+
+            // Cek sub-folder 1 level (prioritaskan folder berakhiran `_Mkv`, abaikan `_Mp4`)
+            if let Ok(entries) = fs::read_dir(target) {
+                let mut subdirs: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir())
+                    .collect();
+                subdirs.sort();
+
+                let mkv_named_dirs: Vec<PathBuf> = subdirs
+                    .iter()
+                    .filter(|d| {
+                        d.file_name()
+                            .and_then(|n| n.to_str())
+                            .map(|n| n.to_ascii_lowercase().ends_with("_mkv"))
+                            .unwrap_or(false)
+                    })
+                    .cloned()
+                    .collect();
+
+                let dirs_to_scan = if !mkv_named_dirs.is_empty() {
+                    mkv_named_dirs
+                } else {
+                    subdirs
+                        .into_iter()
+                        .filter(|d| {
+                            d.file_name()
+                                .and_then(|n| n.to_str())
+                                .map(|n| !n.to_ascii_lowercase().ends_with("_mp4"))
+                                .unwrap_or(true)
+                        })
+                        .collect()
+                };
+
+                for sub in dirs_to_scan {
+                    let mut sub_mkvs = Vec::new();
+                    collect_mkv_in_dir(&sub, &mut sub_mkvs);
+                    for p in sub_mkvs {
+                        push_unique(p);
+                    }
                 }
             }
-        } else if is_supported_video(target) {
-            files.push(target.clone());
+        } else if is_mkv_video(target) {
+            push_unique(target.clone());
         } else {
             ui::print_warning(&format!(
-                "Melewati {} (hanya mendukung file .mp4 dan .mkv)",
+                "Melewati {} (hanya mendukung file .mkv)",
                 target.display()
             ));
         }
@@ -259,61 +392,96 @@ fn read_line_trimmed<R: BufRead>(reader: &mut R) -> Option<String> {
     }
 }
 
-fn process_targets<R: BufRead>(
+/// Menjalankan alur batch otomatis ("tinggal tidur"):
+/// 1) Scan seluruh `.mkv` dan deteksi seri/season/episode
+/// 2) Minta judul per seri, pilihan server screenshot, folder penyimpanan OS, dan aksi When Done
+/// 3) Eksekusi seluruh antrean tanpa intervensi hingga selesai
+/// Mengembalikan `true` jika aplikasi harus langsung ditutup (`Quit` / `Shutdown`).
+fn process_batch<R: BufRead>(
     targets: &[PathBuf],
     reader: &mut R,
     last_dir: &mut Option<PathBuf>,
-) {
-    let files = collect_video_files(targets);
+) -> bool {
+    let files = collect_mkv_videos(targets);
     if files.is_empty() {
-        ui::print_warning("Tidak ada file video (.mp4/.mkv) yang ditemukan untuk diproses.");
-        return;
+        ui::print_warning("Tidak ada file video (.mkv) yang ditemukan untuk diproses.");
+        return false;
     }
 
-    println!();
-    ui::print_info(&format!(
-        "Ditemukan {} file video untuk diproses.",
-        files.len()
-    ));
+    let mut jobs: Vec<VideoJob> = files
+        .into_iter()
+        .map(|path| {
+            let identity = detect_video_identity(&path);
+            VideoJob { path, identity }
+        })
+        .collect();
 
-    let total = files.len();
-    for (idx, file) in files.iter().enumerate() {
-        process_single_video(idx + 1, total, file, reader, last_dir);
+    // Urutkan rapi berdasarkan seri, season, lalu nomor episode
+    jobs.sort_by(|a, b| {
+        a.identity
+            .series_key
+            .cmp(&b.identity.series_key)
+            .then_with(|| a.identity.season.cmp(&b.identity.season))
+            .then_with(|| {
+                a.identity
+                    .episode_num
+                    .unwrap_or(u32::MAX)
+                    .cmp(&b.identity.episode_num.unwrap_or(u32::MAX))
+            })
+            .then_with(|| a.path.cmp(&b.path))
+    });
+
+    // Susun ringkasan seri & season yang terdeteksi
+    let mut summary_map: BTreeMap<String, BTreeMap<u32, usize>> = BTreeMap::new();
+    let mut series_order: Vec<String> = Vec::new();
+    let mut series_counts: HashMap<String, usize> = HashMap::new();
+    for job in &jobs {
+        if !series_counts.contains_key(&job.identity.series_key) {
+            series_order.push(job.identity.series_key.clone());
+        }
+        *series_counts
+            .entry(job.identity.series_key.clone())
+            .or_insert(0) += 1;
+        *summary_map
+            .entry(job.identity.series_key.clone())
+            .or_default()
+            .entry(job.identity.season)
+            .or_insert(0) += 1;
     }
-}
 
-fn process_single_video<R: BufRead>(
-    idx: usize,
-    total: usize,
-    file: &Path,
-    reader: &mut R,
-    last_dir: &mut Option<PathBuf>,
-) {
-    ui::print_video_header(idx, total, file);
+    ui::print_detected_batch(&summary_map, jobs.len());
 
+    // 1. Input judul sekali per grup seri (Season 1 & Season 2+ otomatis dikenali dari kode seri yang sama)
     println!();
-    ui::print_sub_prompt(
-        "Masukkan Judul Anime",
-        "(Kosongkan = otomatis dari nama file)",
-    );
-    let custom_title = read_line_trimmed(reader).unwrap_or_default();
+    let mut series_titles: HashMap<String, String> = HashMap::new();
+    for key in &series_order {
+        let count = series_counts.get(key).copied().unwrap_or(0);
+        ui::print_sub_prompt(
+            &format!("Masukkan Judul Anime untuk seri [{key}] ({count} file MKV)"),
+            "(Kosongkan = otomatis)",
+        );
+        let input_title = read_line_trimmed(reader).unwrap_or_default();
+        if !input_title.is_empty() {
+            if let Some(seasons) = summary_map.get(key) {
+                for season in seasons.keys() {
+                    let preview = if *season > 1 {
+                        format!("{input_title} Season {season} Episode 1")
+                    } else {
+                        format!("{input_title} Episode 1")
+                    };
+                    println!(
+                        "     {} Season {} → {}",
+                        ui::style_muted("Format judul"),
+                        season,
+                        ui::style_accent(&format!("# {preview}"))
+                    );
+                }
+            }
+        }
+        series_titles.insert(key.clone(), input_title);
+    }
 
-    ui::print_sub_prompt(
-        "Masukkan URL Streaming/DDL JinwooStream",
-        &format!("(Enter = {DEFAULT_STREAM_URL})"),
-    );
-    let url_input = read_line_trimmed(reader).unwrap_or_default();
-    let custom_url = if url_input.is_empty() {
-        DEFAULT_STREAM_URL.to_string()
-    } else {
-        url_input
-    };
-    println!(
-        "     {} {}",
-        ui::style_muted("URL aktif:"),
-        ui::style_url(&custom_url)
-    );
-
+    // 2. Pilih Server Screenshot
     ui::print_server_menu();
     let server_choice = read_line_trimmed(reader).unwrap_or_default();
     let provider = ImageProvider::from_choice(&server_choice);
@@ -322,11 +490,151 @@ fn process_single_video<R: BufRead>(
         ui::style_muted("Server dipilih:"),
         ui::style_provider(provider.display_name())
     );
-    println!();
 
-    // 1. Baca metadata via ffprobe
+    // 3. Pilih Folder Penyimpanan Output lewat Dialog OS (sebelum eksekusi dimulai)
+    let default_hint_dir = targets
+        .first()
+        .and_then(|p| if p.is_dir() { Some(p.as_path()) } else { p.parent() })
+        .or(last_dir.as_deref());
+
+    let Some(output_dir) = choose_output_directory_interactive(default_hint_dir, reader) else {
+        ui::print_warning("Pemrosesan batch dibatalkan sebelum dimulai.");
+        return false;
+    };
+    *last_dir = Some(output_dir.clone());
+
+    // 4. Pilih aksi When Done
+    ui::print_when_done_menu();
+    let when_done_choice = read_line_trimmed(reader).unwrap_or_default();
+    let when_done = WhenDoneAction::from_choice(&when_done_choice);
+    println!(
+        "     {} {}",
+        ui::style_muted("When Done:"),
+        when_done.display_name().bright_white_bold()
+    );
+
+    // 5. Eksekusi otomatis seluruh antrean ("Mode Tinggal Tidur")
+    println!();
+    ui::print_info(&format!(
+        "Memulai eksekusi otomatis {} file MKV → {} (When Done: {})",
+        jobs.len(),
+        output_dir.display(),
+        when_done.display_name()
+    ));
+
+    let total = jobs.len();
+    let mut upload_session = UploadSession::new();
+    let mut ok_count = 0usize;
+    let mut failed_items: Vec<(PathBuf, String)> = Vec::new();
+
+    for (idx, job) in jobs.iter().enumerate() {
+        let custom_series_title = series_titles
+            .get(&job.identity.series_key)
+            .map(String::as_str)
+            .unwrap_or("");
+
+        match process_single_job(
+            idx + 1,
+            total,
+            job,
+            custom_series_title,
+            provider,
+            &mut upload_session,
+            &output_dir,
+        ) {
+            Ok(()) => ok_count += 1,
+            Err(err) => {
+                ui::print_error(&format!("Gagal memproses {}: {err}", job.path.display()));
+                failed_items.push((job.path.clone(), err));
+            }
+        }
+    }
+
+    ui::print_batch_summary(ok_count, total, &output_dir, &failed_items, when_done);
+    execute_when_done(when_done)
+}
+
+fn choose_output_directory_interactive<R: BufRead>(
+    initial_dir: Option<&Path>,
+    reader: &mut R,
+) -> Option<PathBuf> {
+    loop {
+        println!();
+        ui::print_info("Membuka Dialog Folder OS untuk memilih lokasi penyimpanan semua file .md...");
+        match win_dialog::pick_output_folder(initial_dir) {
+            Ok(Some(chosen)) => {
+                if let Err(e) = fs::create_dir_all(&chosen) {
+                    ui::print_error(&format!("Gagal menyiapkan folder {}: {e}", chosen.display()));
+                } else {
+                    ui::print_success(&format!("Folder penyimpanan: {}", chosen.display()));
+                    return Some(chosen);
+                }
+            }
+            Ok(None) => {
+                ui::print_warning("Pemilihan folder penyimpanan dibatalkan.");
+            }
+            Err(e) => {
+                ui::print_error(&format!("Gagal membuka Dialog Folder OS: {e}"));
+            }
+        }
+
+        let fallback_dir = initial_dir
+            .unwrap_or_else(|| Path::new("."))
+            .join("JinwooDescriptions_Output");
+        println!("     [1] Buka ulang Dialog Folder OS");
+        println!("     [2] Ketik path folder tujuan secara manual");
+        println!(
+            "     [3] Gunakan folder default ({})",
+            fallback_dir.display()
+        );
+        println!("     [4] Batalkan proses batch");
+        ui::print_sub_prompt("Pilihan folder penyimpanan", "[1/2/3/4]");
+        let choice = read_line_trimmed(reader).unwrap_or_default();
+        match choice.trim() {
+            "2" => {
+                ui::print_sub_prompt("Path folder penyimpanan", "(Drag & Drop atau ketik path)");
+                let custom = clean_drag_drop_input(&read_line_trimmed(reader).unwrap_or_default());
+                if custom.is_empty() {
+                    continue;
+                }
+                let p = PathBuf::from(custom);
+                match fs::create_dir_all(&p) {
+                    Ok(()) => {
+                        ui::print_success(&format!("Folder penyimpanan: {}", p.display()));
+                        return Some(p);
+                    }
+                    Err(e) => ui::print_error(&format!("Gagal membuat folder: {e}")),
+                }
+            }
+            "3" => match fs::create_dir_all(&fallback_dir) {
+                Ok(()) => {
+                    ui::print_success(&format!(
+                        "Folder penyimpanan: {}",
+                        fallback_dir.display()
+                    ));
+                    return Some(fallback_dir);
+                }
+                Err(e) => ui::print_error(&format!("Gagal membuat folder default: {e}")),
+            },
+            "4" => return None,
+            _ => continue,
+        }
+    }
+}
+
+fn process_single_job(
+    idx: usize,
+    total: usize,
+    job: &VideoJob,
+    custom_series_title: &str,
+    provider: ImageProvider,
+    upload_session: &mut UploadSession,
+    output_dir: &Path,
+) -> Result<(), String> {
+    ui::print_video_header(idx, total, &job.path);
+
     let sp_probe = ui::create_spinner("Membaca metadata video (ffprobe)...");
-    let meta = match parse_media(file) {
+    let meta = match parse_media(&job.path) {
         Ok(m) => {
             sp_probe.finish_and_clear();
             ui::print_success("Metadata ffprobe berhasil dibaca!");
@@ -334,20 +642,18 @@ fn process_single_video<R: BufRead>(
         }
         Err(e) => {
             sp_probe.finish_and_clear();
-            ui::print_error(&format!("Gagal parse media: {e}"));
-            return;
+            return Err(format!("Gagal parse media: {e}"));
         }
     };
     ui::print_media_summary(&meta);
 
-    // 2. Ambil 6 Full-Res + 6 Thumbnail screenshot via ffmpeg
     println!();
     let pb_shot = ui::create_progress_bar(
         SCREENSHOT_COUNT as u64,
         "Mengambil 12 Gambar (6 Full + 6 Thumb)",
     );
     let (_temp_guard, shot_pairs) =
-        match take_screenshots(file, meta.duration_sec, SCREENSHOT_COUNT, |done, _| {
+        match take_screenshots(&job.path, meta.duration_sec, SCREENSHOT_COUNT, |done, _| {
             pb_shot.set_position(done as u64);
         }) {
             Ok(res) => {
@@ -357,23 +663,21 @@ fn process_single_video<R: BufRead>(
             }
             Err(e) => {
                 pb_shot.finish_and_clear();
-                ui::print_error(&format!("Gagal ambil screenshot: {e}"));
-                return;
+                return Err(format!("Gagal ambil screenshot: {e}"));
             }
         };
 
-    // 3. Upload Full-Res + Thumbnail ke server pilihan (dengan auto-fallback)
     println!();
+    let active_start = upload_session.effective_provider(provider);
     ui::print_step(&format!(
         "Mengunggah screenshot ke {}...",
-        ui::style_provider(provider.display_name())
+        ui::style_provider(active_start.display_name())
     ));
 
     let mut uploaded_shots: Vec<UploadedShot> = Vec::with_capacity(shot_pairs.len());
     let mut all_full_urls: Vec<String> = Vec::new();
     let mut full_ok = 0usize;
     let mut thumb_ok = 0usize;
-    let mut upload_session = UploadSession::new();
 
     for (i, (full_path, _)) in shot_pairs.iter().enumerate() {
         if i > 0 {
@@ -386,8 +690,7 @@ fn process_single_video<R: BufRead>(
             shot_pairs.len(),
             active_provider.display_name()
         ));
-        let full_url = match upload_by_server_with_session(full_path, provider, &mut upload_session)
-        {
+        let full_url = match upload_by_server_with_session(full_path, provider, upload_session) {
             Ok((url, host)) => {
                 sp.finish_and_clear();
                 ui::print_upload_success("Full-Res", i + 1, shot_pairs.len(), host, &url);
@@ -416,7 +719,7 @@ fn process_single_video<R: BufRead>(
             shot_pairs.len(),
             active_provider.display_name()
         ));
-        match upload_by_server_with_session(thumb_path, provider, &mut upload_session) {
+        match upload_by_server_with_session(thumb_path, provider, upload_session) {
             Ok((url, host)) => {
                 sp.finish_and_clear();
                 ui::print_upload_success("Thumbnail", i + 1, shot_pairs.len(), host, &url);
@@ -430,169 +733,24 @@ fn process_single_video<R: BufRead>(
         }
     }
 
-    // 4. Generate Markdown
-    println!();
-    ui::print_step("Meracik template Markdown...");
-    let md_content = match build_markdown(file, &custom_title, &custom_url, &meta, &uploaded_shots)
-    {
-        Ok(md) => md,
-        Err(e) => {
-            ui::print_error(&format!("Gagal membuat markdown: {e}"));
-            return;
-        }
-    };
+    let final_title =
+        format_episode_title(&job.path, custom_series_title, &meta, &job.identity);
+    let md_content = build_markdown(&final_title, &meta, &uploaded_shots)
+        .map_err(|e| format!("Gagal membuat markdown: {e}"))?;
 
-    // 5. Simpan Markdown melalui Windows OS Save File Dialog (bebas ubah path & nama file!)
-    let base_name = file
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("release");
-    let default_md_name = format!("{base_name}_description.md");
-    let initial_save_dir = file.parent().or(last_dir.as_deref());
+    let safe_name = sanitize_filename(&final_title);
+    let out_file = output_dir.join(format!("{safe_name}.md"));
 
-    let (saved_md_path, history_path) = save_markdown_interactive(
-        file,
-        initial_save_dir,
-        &default_md_name,
-        &md_content,
-        &all_full_urls,
-        reader,
-    );
+    fs::write(&out_file, md_content.as_bytes())
+        .map_err(|e| format!("Gagal menyimpan {}: {e}", out_file.display()))?;
 
-    // 6. Opsional Upload ke Tokyo Toshokan (bisa Drag & Drop atau Open File Dialog Windows!)
-    let (torrent_url_opt, tt_resp_opt) = handle_tokyo_toshokan(
-        file,
-        &custom_title,
-        &custom_url,
-        &meta,
-        last_dir.as_deref(),
-        reader,
-    );
+    save_history(output_dir, &job.path, &all_full_urls);
+    ui::print_completion_card(&out_file, full_ok, thumb_ok, shot_pairs.len());
 
-    ui::print_completion_card(
-        saved_md_path.as_deref(),
-        history_path.as_deref(),
-        full_ok,
-        thumb_ok,
-        shot_pairs.len(),
-        torrent_url_opt.as_deref(),
-        tt_resp_opt.as_deref(),
-    );
+    Ok(())
 }
 
-fn save_markdown_interactive<R: BufRead>(
-    video_file: &Path,
-    initial_save_dir: Option<&Path>,
-    default_md_name: &str,
-    md_content: &str,
-    full_urls: &[String],
-    reader: &mut R,
-) -> (Option<PathBuf>, Option<PathBuf>) {
-    loop {
-        ui::print_info("Membuka Dialog Save File OS (bebas pilih folder & nama file)...");
-        match win_dialog::save_markdown_dialog(initial_save_dir, default_md_name) {
-            Ok(Some(chosen_path)) => {
-                if let Some(parent) = chosen_path.parent() {
-                    if !parent.as_os_str().is_empty() {
-                        let _ = fs::create_dir_all(parent);
-                    }
-                }
-                match fs::write(&chosen_path, md_content.as_bytes()) {
-                    Ok(()) => {
-                        ui::print_success(&format!(
-                            "Markdown berhasil disimpan ke: {}",
-                            chosen_path.display()
-                        ));
-                        let hist = save_history(
-                            chosen_path.parent().unwrap_or_else(|| Path::new(".")),
-                            video_file,
-                            full_urls,
-                        );
-                        return (Some(chosen_path), hist);
-                    }
-                    Err(e) => {
-                        ui::print_error(&format!("Gagal menulis file markdown: {e}"));
-                    }
-                }
-            }
-            Ok(None) => {
-                ui::print_warning("Dialog Save File dibatalkan.");
-            }
-            Err(e) => {
-                ui::print_error(&format!("Gagal membuka Save File Dialog: {e}"));
-            }
-        }
-
-        // Recovery options jika Save Dialog dibatalkan / tidak tersedia (mis. terminal headless Linux)
-        let sep = std::path::MAIN_SEPARATOR;
-        println!("     [1] Buka ulang Dialog Save File OS");
-        println!(
-            "     [2] Simpan cepat ke folder default (<video_dir>{sep}<nama>{sep}{default_md_name})"
-        );
-        println!("     [3] Ketik path & nama file penyimpanan secara manual");
-        println!("     [4] Lewati penyimpanan file Markdown");
-        ui::print_sub_prompt("Pilihan penyimpanan", "[1/2/3/4]");
-        let choice = read_line_trimmed(reader).unwrap_or_default();
-        match choice.trim() {
-            "2" => {
-                let stem = video_file
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("release");
-                let out_dir = video_file
-                    .parent()
-                    .unwrap_or_else(|| Path::new("."))
-                    .join(stem);
-                if let Err(e) = fs::create_dir_all(&out_dir) {
-                    ui::print_error(&format!("Gagal membuat folder default: {e}"));
-                    continue;
-                }
-                let out_file = out_dir.join(default_md_name);
-                match fs::write(&out_file, md_content.as_bytes()) {
-                    Ok(()) => {
-                        ui::print_success(&format!("Markdown disimpan ke: {}", out_file.display()));
-                        let hist = save_history(&out_dir, video_file, full_urls);
-                        return (Some(out_file), hist);
-                    }
-                    Err(e) => {
-                        ui::print_error(&format!("Gagal menyimpan ke folder default: {e}"));
-                    }
-                }
-            }
-            "3" => {
-                ui::print_sub_prompt("Path lengkap tujuan", "(mis. /home/user/ep01.md)");
-                let custom = clean_drag_drop_input(&read_line_trimmed(reader).unwrap_or_default());
-                if custom.is_empty() {
-                    continue;
-                }
-                let out_file = PathBuf::from(custom);
-                if let Some(parent) = out_file.parent() {
-                    if !parent.as_os_str().is_empty() {
-                        let _ = fs::create_dir_all(parent);
-                    }
-                }
-                match fs::write(&out_file, md_content.as_bytes()) {
-                    Ok(()) => {
-                        ui::print_success(&format!("Markdown disimpan ke: {}", out_file.display()));
-                        let hist = save_history(
-                            out_file.parent().unwrap_or_else(|| Path::new(".")),
-                            video_file,
-                            full_urls,
-                        );
-                        return (Some(out_file), hist);
-                    }
-                    Err(e) => {
-                        ui::print_error(&format!("Gagal menulis file: {e}"));
-                    }
-                }
-            }
-            "4" => return (None, None),
-            _ => continue,
-        }
-    }
-}
-
-fn save_history(out_dir: &Path, video_file: &Path, urls: &[String]) -> Option<PathBuf> {
+fn save_history(out_dir: &Path, video_file: &Path, urls: &[String]) {
     let history_file = out_dir.join("history_upload.log");
     let Ok(mut f) = OpenOptions::new()
         .create(true)
@@ -600,7 +758,7 @@ fn save_history(out_dir: &Path, video_file: &Path, urls: &[String]) -> Option<Pa
         .open(&history_file)
     else {
         ui::print_warning("Gagal membuka/membuat history_upload.log");
-        return None;
+        return;
     };
 
     let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S");
@@ -615,102 +773,17 @@ fn save_history(out_dir: &Path, video_file: &Path, urls: &[String]) -> Option<Pa
     }
     content.push('\n');
 
-    if f.write_all(content.as_bytes()).is_ok() {
-        Some(history_file)
-    } else {
-        None
-    }
+    let _ = f.write_all(content.as_bytes());
 }
 
-fn handle_tokyo_toshokan<R: BufRead>(
-    video_file: &Path,
-    custom_title: &str,
-    custom_url: &str,
-    meta: &crate::parser::MediaMetadata,
-    initial_dir: Option<&Path>,
-    reader: &mut R,
-) -> (Option<String>, Option<String>) {
-    println!();
-    ui::print_step("[OPSIONAL] OTOMATIS UPLOAD KE TOKYO TOSHOKAN");
-    println!(
-        "     {}",
-        ui::style_muted("Seret (Drag & Drop) file .torrent ke sini, ketik 'open' untuk buka Dialog File OS, atau tekan Enter/'skip' untuk lewati.")
-    );
-    ui::print_sub_prompt("File .torrent", "[Drag & Drop / open / skip]");
+trait StrBoldExt {
+    fn bright_white_bold(&self) -> colored::ColoredString;
+}
 
-    let input = read_line_trimmed(reader).unwrap_or_default();
-    let cleaned = clean_drag_drop_input(&input);
-    let lower = cleaned.to_lowercase();
-
-    if cleaned.is_empty() || lower == "skip" || lower == "s" {
-        return (None, None);
-    }
-
-    let torrent_path = if matches!(lower.as_str(), "open" | "browse" | "1" | "o")
-        && !Path::new(&cleaned).exists()
-    {
-        match win_dialog::pick_torrent_file(video_file.parent().or(initial_dir)) {
-            Ok(Some(p)) => p,
-            Ok(None) => {
-                ui::print_warning("Pemilihan file .torrent dibatalkan.");
-                return (None, None);
-            }
-            Err(e) => {
-                ui::print_error(&format!("Gagal membuka dialog file .torrent: {e}"));
-                return (None, None);
-            }
-        }
-    } else {
-        PathBuf::from(&cleaned)
-    };
-
-    if !torrent_path.is_file() {
-        ui::print_error(&format!(
-            "File torrent tidak ditemukan: {}",
-            torrent_path.display()
-        ));
-        return (None, None);
-    }
-
-    let sp_up = ui::create_spinner("[1/2] Mengunggah file .torrent ke Filebin...");
-    let torrent_url = match upload_torrent_to_filebin(&torrent_path) {
-        Ok(url) => {
-            sp_up.finish_and_clear();
-            ui::print_torrent_url_success(&url);
-            url
-        }
-        Err(e) => {
-            sp_up.finish_and_clear();
-            ui::print_error(&format!("Gagal upload file torrent: {e}"));
-            return (None, None);
-        }
-    };
-
-    let Some(api_key) = get_tokyo_tosho_api_key() else {
-        ui::print_error(
-            "API key Tokyo Toshokan belum diisi di tokyotosho_key.txt atau env TOKYOTOSHO_API_KEY.",
-        );
-        return (Some(torrent_url), None);
-    };
-
-    let sp_tt = ui::create_spinner("[2/2] Mengirim data rilis ke Tokyo Toshokan API...");
-
-    let final_title = resolve_release_title(video_file, custom_title, meta);
-    let tt_comment = format!("{final_title} - Watch/DDL at JinwooStream!");
-
-    match submit_to_tokyo_toshokan(&torrent_url, &tt_comment, custom_url, &api_key) {
-        Ok(resp) => {
-            sp_tt.finish_and_clear();
-            ui::print_success(&format!(
-                "Berhasil dipublikasikan ke Tokyo Toshokan! ({resp})"
-            ));
-            (Some(torrent_url), Some(resp))
-        }
-        Err(e) => {
-            sp_tt.finish_and_clear();
-            ui::print_error(&format!("Gagal submit ke Tokyo Toshokan: {e}"));
-            (Some(torrent_url), None)
-        }
+impl StrBoldExt for str {
+    fn bright_white_bold(&self) -> colored::ColoredString {
+        use colored::Colorize;
+        self.bright_white().bold()
     }
 }
 
@@ -738,5 +811,47 @@ mod tests {
             "D:/Anime Folder/Ep 01.mkv"
         );
         assert_eq!(clean_drag_drop_input("  open  "), "open");
+    }
+
+    #[test]
+    fn test_parse_multiple_drag_drop_folders() {
+        let input = r#""D:\Anime\JinwooStream_QWASER_01-06_Mkv" "D:\Anime\JinwooStream_QWASER_S2_01-06_Mkv""#;
+        let targets = parse_drag_drop_targets(input);
+        assert_eq!(targets.len(), 2);
+        assert_eq!(
+            targets[0],
+            PathBuf::from(r"D:\Anime\JinwooStream_QWASER_01-06_Mkv")
+        );
+        assert_eq!(
+            targets[1],
+            PathBuf::from(r"D:\Anime\JinwooStream_QWASER_S2_01-06_Mkv")
+        );
+    }
+
+    #[test]
+    fn test_collect_mkv_skips_mp4_and_reads_mkv_subfolders() {
+        let tmp = env::temp_dir().join(format!(
+            "jinwoo_scan_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let mkv_sub = tmp.join("JinwooStream_QWASER_01-06_1080p_Mkv");
+        let mp4_sub = tmp.join("JinwooStream_QWASER_01-06_1080p_Mp4");
+        fs::create_dir_all(&mkv_sub).unwrap();
+        fs::create_dir_all(&mp4_sub).unwrap();
+
+        let mkv_file = mkv_sub.join("JinwooStream_QWASER_01_1080p.mkv");
+        let mp4_file = mp4_sub.join("JinwooStream_QWASER_01_1080p.mp4");
+        let stray_mp4 = tmp.join("stray.mp4");
+        fs::write(&mkv_file, b"").unwrap();
+        fs::write(&mp4_file, b"").unwrap();
+        fs::write(&stray_mp4, b"").unwrap();
+
+        let found = collect_mkv_videos(&[tmp.clone()]);
+        assert_eq!(found, vec![mkv_file]);
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

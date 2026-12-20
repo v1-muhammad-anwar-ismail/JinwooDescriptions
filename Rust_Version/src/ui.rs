@@ -1,11 +1,13 @@
+use std::collections::BTreeMap;
 use std::io::{self, IsTerminal, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use colored::{ColoredString, Colorize};
 use indicatif::{ProgressBar, ProgressStyle};
 
 use crate::markdown::normalize_video_codec;
 use crate::parser::MediaMetadata;
+use crate::when_done::WhenDoneAction;
 
 /// Mengaktifkan mode UTF-8 (CP 65001) dan ANSI Virtual Terminal pada Windows Console
 /// agar warna TrueColor, ikon Unicode, dan box-drawing tampil tajam di CMD/PowerShell/WT.
@@ -87,16 +89,16 @@ pub fn print_help() {
     );
     println!();
     println!("  {}", "Fitur Interaktif:".bright_white().bold());
-    println!("    • Drag & Drop file .mp4/.mkv atau folder langsung ke jendela CLI atau icon aplikasi");
+    println!("    • Drag & Drop file .mkv atau multi-folder langsung ke jendela CLI atau icon aplikasi");
     #[cfg(windows)]
     {
-        println!("    • Pilih file video atau folder lewat Windows Explorer bawaan OS (ketik 1 / 2)");
-        println!("    • Simpan file Markdown secara bebas lewat Windows Save File Dialog");
+        println!("    • Pilih file .mkv atau banyak folder lewat Windows Explorer bawaan OS (ketik 1 / 2)");
+        println!("    • Simpan otomatis seluruh file .md ke folder tujuan & aksi When Done");
     }
     #[cfg(not(windows))]
     {
-        println!("    • Pilih file video atau folder lewat Dialog File Linux / Zenity / KDialog (ketik 1 / 2)");
-        println!("    • Simpan file Markdown secara bebas lewat Save Dialog Linux atau input path manual");
+        println!("    • Pilih file .mkv atau banyak folder lewat Dialog File Linux / Zenity / KDialog (ketik 1 / 2)");
+        println!("    • Simpan otomatis seluruh file .md ke folder tujuan & aksi When Done");
     }
 }
 
@@ -164,13 +166,13 @@ pub fn print_banner() {
         style_border("├────────────────────────────────────────────────────────────────────────┤")
     );
 
-    let pills_plain = "  [Drag & Drop]  [OS Open/Save]  [7 Hosts]  [TokyoToshokan]";
+    let pills_plain = "  [Drag & Drop]  [OS Open/Save]  [7 Hosts]  [Auto Batch MKV]";
     let pills_colored = format!(
         "  {}  {}  {}  {}",
         "[Drag & Drop]".truecolor(147, 197, 253),
         "[OS Open/Save]".truecolor(45, 212, 191),
         "[7 Hosts]".bright_cyan(),
-        "[TokyoToshokan]".truecolor(192, 132, 252)
+        "[Auto Batch MKV]".truecolor(192, 132, 252)
     );
     print_boxed_row(pills_plain.chars().count(), &pills_colored);
 
@@ -189,13 +191,13 @@ pub fn print_main_menu() {
 
     #[cfg(windows)]
     let (open_desc, folder_desc) = (
-        "Buka File Video (.mp4/.mkv) via Windows Explorer",
-        "Buka Folder Video via Windows Explorer",
+        "Buka File Video (.mkv) via Windows Explorer",
+        "Buka Multi-Folder Video (.mkv) via Windows Explorer",
     );
     #[cfg(not(windows))]
     let (open_desc, folder_desc) = (
-        "Buka File Video (.mp4/.mkv) via File Dialog Linux",
-        "Buka Folder Video via Folder Dialog Linux",
+        "Buka File Video (.mkv) via File Dialog Linux",
+        "Buka Folder / Multi-Folder Video (.mkv) via Linux Dialog",
     );
 
     let rows: [(&str, &str, &str, bool); 4] = [
@@ -458,27 +460,86 @@ pub fn print_rate_limit_wait(host: &str) {
     );
 }
 
-pub fn print_torrent_url_success(url: &str) {
+pub fn print_detected_batch(series_seasons: &BTreeMap<String, BTreeMap<u32, usize>>, total_files: usize) {
+    println!();
     println!(
-        "     {} URL Torrent: {}",
-        "[✓ SUKSES]".bright_green().bold(),
-        style_url(url)
+        "{}",
+        style_border(&format!(
+            "  ┌─ ANTREAN MKV TERDETEKSI ({total_files} File) ───────────────────────────────────────"
+        ))
+    );
+    for (series, seasons) in series_seasons {
+        println!(
+            "  {}  {} {}",
+            style_border("│"),
+            "Seri:".bright_white().bold(),
+            series.truecolor(45, 212, 191).bold()
+        );
+        for (season, count) in seasons {
+            let season_label = if *season <= 1 {
+                "Season 1 (tanpa suffix)".to_string()
+            } else {
+                format!("Season {season}")
+            };
+            println!(
+                "  {}    {} {:<26} {} {} file",
+                style_border("│"),
+                "•".truecolor(167, 139, 250).bold(),
+                season_label.bright_white(),
+                "→".bright_black(),
+                count.to_string().bright_cyan().bold()
+            );
+        }
+    }
+    println!(
+        "{}",
+        style_border("  └──────────────────────────────────────────────────────────────────────")
     );
 }
 
+pub fn print_when_done_menu() {
+    println!();
+    println!(
+        "  {} {}",
+        "❯".truecolor(167, 139, 250).bold(),
+        "When Done (Aksi setelah seluruh antrean selesai):".bright_white().bold()
+    );
+    let items = [
+        ("1", "Do nothing", "[DEFAULT]", "Kembali ke menu utama aplikasi"),
+        ("2", "Shutdown", "[POWER]", "Matikan komputer setelah semua selesai"),
+        ("3", "Sleep", "[POWER]", "Masuk mode tidur (Sleep / Suspend)"),
+        ("4", "Hibernate", "[POWER]", "Simpan sesi ke disk (Hibernate)"),
+        ("5", "Lock System", "[LOCK]", "Kunci layar komputer"),
+        ("6", "Log off", "[USER]", "Keluar dari sesi pengguna saat ini"),
+        ("7", "Quit JinwooDescriptions", "[EXIT]", "Tutup aplikasi otomatis setelah selesai"),
+    ];
+    for (num, name, tag, desc) in items {
+        println!(
+            "     {} {:<25} {} {}",
+            format!("[{num}]").truecolor(45, 212, 191).bold(),
+            name.bright_cyan().bold(),
+            format!("{:<10}", tag).truecolor(192, 132, 252),
+            style_muted(desc)
+        );
+    }
+    print!(
+        "     {} {} ",
+        "Pilihan".bright_white().bold(),
+        style_muted("[1-7, Enter = Do nothing]:")
+    );
+    let _ = io::stdout().flush();
+}
+
 pub fn print_completion_card(
-    saved_md: Option<&Path>,
-    history_log: Option<&Path>,
+    saved_md: &Path,
     full_ok: usize,
     thumb_ok: usize,
     total_shots: usize,
-    torrent_url: Option<&str>,
-    tt_response: Option<&str>,
 ) {
     println!();
     println!(
         "{}",
-        style_border("  ┌─ RINGKASAN HASIL ────────────────────────────────────────────────────")
+        style_border("  ┌─ FILE SELESAI ────────────────────────────────────────────────────────")
     );
     println!(
         "  {}  {} {}/{} Full-Res  •  {}/{} Thumbnail",
@@ -489,48 +550,69 @@ pub fn print_completion_card(
         thumb_ok.to_string().bright_green().bold(),
         total_shots
     );
-    if let Some(md) = saved_md {
-        println!(
-            "  {}  {} {}",
-            style_border("│"),
-            "Markdown  :".bright_white().bold(),
-            style_path(&md.display().to_string())
-        );
-    } else {
-        println!(
-            "  {}  {} {}",
-            style_border("│"),
-            "Markdown  :".bright_white().bold(),
-            style_muted("(Dilewati oleh pengguna)")
-        );
-    }
-    if let Some(hist) = history_log {
-        println!(
-            "  {}  {} {}",
-            style_border("│"),
-            "History   :".bright_white().bold(),
-            style_muted(&hist.display().to_string())
-        );
-    }
-    if let Some(t_url) = torrent_url {
-        println!(
-            "  {}  {} {}",
-            style_border("│"),
-            "Torrent   :".bright_white().bold(),
-            style_url(t_url)
-        );
-    }
-    if let Some(tt) = tt_response {
-        println!(
-            "  {}  {} {} ({})",
-            style_border("│"),
-            "TokyoTosho:".bright_white().bold(),
-            "SUKSES DIPUBLIKASIKAN".bright_green().bold(),
-            tt.bright_cyan()
-        );
-    }
+    println!(
+        "  {}  {} {}",
+        style_border("│"),
+        "Disimpan  :".bright_white().bold(),
+        style_path(&saved_md.display().to_string())
+    );
     println!(
         "{}",
         style_border("  └──────────────────────────────────────────────────────────────────────")
+    );
+}
+
+pub fn print_batch_summary(
+    ok_count: usize,
+    total_count: usize,
+    output_dir: &Path,
+    failed_items: &[(PathBuf, String)],
+    when_done: WhenDoneAction,
+) {
+    println!();
+    println!(
+        "{}",
+        style_border("╭─ RINGKASAN EKSEKUSI BATCH ─────────────────────────────────────────────╮")
+    );
+    println!(
+        "{}  {} {}/{} file berhasil diproses",
+        style_border("│"),
+        "Status    :".bright_white().bold(),
+        ok_count.to_string().bright_green().bold(),
+        total_count
+    );
+    if !failed_items.is_empty() {
+        println!(
+            "{}  {} {} file gagal",
+            style_border("│"),
+            "Gagal     :".bright_white().bold(),
+            failed_items.len().to_string().bright_red().bold()
+        );
+        for (path, err) in failed_items {
+            let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
+            println!(
+                "{}    {} {} ({})",
+                style_border("│"),
+                "✗".bright_red().bold(),
+                fname.bright_white(),
+                err.bright_red()
+            );
+        }
+    }
+    println!(
+        "{}  {} {}",
+        style_border("│"),
+        "Folder Out:".bright_white().bold(),
+        style_path(&output_dir.display().to_string())
+    );
+    println!(
+        "{}  {} {}",
+        style_border("│"),
+        "When Done :".bright_white().bold(),
+        when_done.display_name().bright_cyan().bold()
+    );
+    println!(
+        "{}",
+        style_border("╰────────────────────────────────────────────────────────────────────────╯")
     );
 }

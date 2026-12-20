@@ -1097,7 +1097,7 @@ mod tests {
     #[test]
     fn test_take_screenshots_and_temp_cleanup_when_available() {
         let ffmpeg = resolve_tool_binary("ffmpeg");
-        let sample = Path::new("../Go_Version/File Hasil Encode Mp4/JinwooStream-KATOSS_S2-07-1080p-DubJP-SubID.mp4");
+        let sample = Path::new("../File Hasil Encode Mkv/JinwooStream-KATOSS_S2-07-1080p-DubJPEN-MultiSub.mkv");
         let has_ffmpeg = ffmpeg.is_file()
             || Command::new(&ffmpeg)
                 .arg("-version")

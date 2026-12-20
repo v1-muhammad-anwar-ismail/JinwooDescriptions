@@ -18,13 +18,12 @@ mod imp {
     use winapi::um::combaseapi::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize};
     use winapi::um::objbase::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
     use winapi::um::shobjidl::{
-        IFileDialog, IFileOpenDialog, IFileSaveDialog, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST,
-        FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_NOREADONLYRETURN, FOS_OVERWRITEPROMPT,
-        FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
+        IFileDialog, IFileOpenDialog, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
+        FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
     };
     use winapi::um::shobjidl_core::{
-        CLSID_FileOpenDialog, CLSID_FileSaveDialog, IShellItem, IShellItemArray,
-        SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
+        CLSID_FileOpenDialog, IShellItem, IShellItemArray, SHCreateItemFromParsingName,
+        SIGDN_FILESYSPATH,
     };
     use winapi::um::shtypes::COMDLG_FILTERSPEC;
     use winapi::um::unknwnbase::IUnknown;
@@ -111,7 +110,7 @@ mod imp {
         let hr = (*item).GetDisplayName(SIGDN_FILESYSPATH, &mut psz);
         if !SUCCEEDED(hr) || psz.is_null() {
             return Err(anyhow!(
-                "gagal mengambil path file dari dialog Windows (0x{hr:08X})"
+                "gagal mengambil path dari dialog Windows (0x{hr:08X})"
             ));
         }
 
@@ -191,13 +190,11 @@ mod imp {
                     | FOS_NOCHANGEDIR,
             );
 
-            let title = to_wide("Pilih File Video (.mp4 / .mkv) - JinwooDescriptions");
+            let title = to_wide("Pilih File Video (.mkv) - JinwooDescriptions");
             let _ = (*dlg).SetTitle(title.as_ptr());
             set_file_filters(
                 dlg,
                 &[
-                    ("Video Files (*.mp4;*.mkv)", "*.mp4;*.mkv"),
-                    ("MP4 Video (*.mp4)", "*.mp4"),
                     ("MKV Video (*.mkv)", "*.mkv"),
                     ("All Files (*.*)", "*.*"),
                 ],
@@ -238,61 +235,11 @@ mod imp {
         }
     }
 
-    pub fn pick_single_file(
-        title_str: &str,
-        filters: &[(&str, &str)],
+    pub fn pick_folders(
         initial_dir: Option<&Path>,
-    ) -> Result<Option<PathBuf>> {
-        let _com = ComGuard::init()?;
-        unsafe {
-            let mut open_dlg: ComPtr<IFileOpenDialog> = ComPtr::null();
-            let hr = CoCreateInstance(
-                &CLSID_FileOpenDialog,
-                ptr::null_mut(),
-                CLSCTX_INPROC_SERVER,
-                &IFileOpenDialog::uuidof(),
-                &mut open_dlg.0 as *mut *mut IFileOpenDialog as *mut *mut c_void,
-            );
-            if !SUCCEEDED(hr) || open_dlg.0.is_null() {
-                return Err(anyhow!(
-                    "gagal membuka Windows Open File Dialog (0x{hr:08X})"
-                ));
-            }
-
-            let dlg = open_dlg.0 as *mut IFileDialog;
-            let mut opts: DWORD = 0;
-            let _ = (*dlg).GetOptions(&mut opts);
-            let _ = (*dlg).SetOptions(
-                opts | FOS_FORCEFILESYSTEM
-                    | FOS_FILEMUSTEXIST
-                    | FOS_PATHMUSTEXIST
-                    | FOS_NOCHANGEDIR,
-            );
-
-            let title = to_wide(title_str);
-            let _ = (*dlg).SetTitle(title.as_ptr());
-            set_file_filters(dlg, filters);
-            set_initial_folder(dlg, initial_dir);
-
-            let show_hr = (*dlg).Show(owner_hwnd());
-            if show_hr == HRESULT_CANCELLED {
-                return Ok(None);
-            }
-            if !SUCCEEDED(show_hr) {
-                return Err(anyhow!("Windows Open File Dialog gagal (0x{show_hr:08X})"));
-            }
-
-            let mut item: ComPtr<IShellItem> = ComPtr::null();
-            let res_hr = (*dlg).GetResult(&mut item.0);
-            if !SUCCEEDED(res_hr) || item.0.is_null() {
-                return Err(anyhow!("gagal membaca file terpilih (0x{res_hr:08X})"));
-            }
-
-            Ok(Some(shell_item_to_path(item.0)?))
-        }
-    }
-
-    pub fn pick_folder(initial_dir: Option<&Path>) -> Result<Option<PathBuf>> {
+        title_str: &str,
+        allow_multi: bool,
+    ) -> Result<Option<Vec<PathBuf>>> {
         let _com = ComGuard::init()?;
         unsafe {
             let mut open_dlg: ComPtr<IFileOpenDialog> = ComPtr::null();
@@ -310,11 +257,14 @@ mod imp {
             let dlg = open_dlg.0 as *mut IFileDialog;
             let mut opts: DWORD = 0;
             let _ = (*dlg).GetOptions(&mut opts);
-            let _ = (*dlg).SetOptions(
-                opts | FOS_FORCEFILESYSTEM | FOS_PICKFOLDERS | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR,
-            );
+            let mut final_opts =
+                opts | FOS_FORCEFILESYSTEM | FOS_PICKFOLDERS | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
+            if allow_multi {
+                final_opts |= FOS_ALLOWMULTISELECT;
+            }
+            let _ = (*dlg).SetOptions(final_opts);
 
-            let title = to_wide("Pilih Folder Berisi Video - JinwooDescriptions");
+            let title = to_wide(title_str);
             let _ = (*dlg).SetTitle(title.as_ptr());
             set_initial_folder(dlg, initial_dir);
 
@@ -326,81 +276,38 @@ mod imp {
                 return Err(anyhow!("Windows Folder Dialog gagal (0x{show_hr:08X})"));
             }
 
-            let mut item: ComPtr<IShellItem> = ComPtr::null();
-            let res_hr = (*dlg).GetResult(&mut item.0);
-            if !SUCCEEDED(res_hr) || item.0.is_null() {
-                return Err(anyhow!("gagal membaca folder terpilih (0x{res_hr:08X})"));
+            if allow_multi {
+                let mut results: ComPtr<IShellItemArray> = ComPtr::null();
+                let res_hr = (*open_dlg.0).GetResults(&mut results.0);
+                if !SUCCEEDED(res_hr) || results.0.is_null() {
+                    return Err(anyhow!("gagal membaca folder terpilih (0x{res_hr:08X})"));
+                }
+
+                let mut count: DWORD = 0;
+                let _ = (*results.0).GetCount(&mut count);
+                let mut paths = Vec::with_capacity(count as usize);
+                for idx in 0..count {
+                    let mut item: ComPtr<IShellItem> = ComPtr::null();
+                    if SUCCEEDED((*results.0).GetItemAt(idx, &mut item.0)) && !item.0.is_null() {
+                        if let Ok(path) = shell_item_to_path(item.0) {
+                            paths.push(path);
+                        }
+                    }
+                }
+
+                if paths.is_empty() {
+                    Ok(None)
+                } else {
+                    Ok(Some(paths))
+                }
+            } else {
+                let mut item: ComPtr<IShellItem> = ComPtr::null();
+                let res_hr = (*dlg).GetResult(&mut item.0);
+                if !SUCCEEDED(res_hr) || item.0.is_null() {
+                    return Err(anyhow!("gagal membaca folder terpilih (0x{res_hr:08X})"));
+                }
+                Ok(Some(vec![shell_item_to_path(item.0)?]))
             }
-
-            Ok(Some(shell_item_to_path(item.0)?))
-        }
-    }
-
-    pub fn save_markdown_dialog(
-        initial_dir: Option<&Path>,
-        default_filename: &str,
-    ) -> Result<Option<PathBuf>> {
-        let _com = ComGuard::init()?;
-        unsafe {
-            let mut save_dlg: ComPtr<IFileSaveDialog> = ComPtr::null();
-            let hr = CoCreateInstance(
-                &CLSID_FileSaveDialog,
-                ptr::null_mut(),
-                CLSCTX_INPROC_SERVER,
-                &IFileSaveDialog::uuidof(),
-                &mut save_dlg.0 as *mut *mut IFileSaveDialog as *mut *mut c_void,
-            );
-            if !SUCCEEDED(hr) || save_dlg.0.is_null() {
-                return Err(anyhow!(
-                    "gagal membuka Windows Save File Dialog (0x{hr:08X})"
-                ));
-            }
-
-            let dlg = save_dlg.0 as *mut IFileDialog;
-            let mut opts: DWORD = 0;
-            let _ = (*dlg).GetOptions(&mut opts);
-            let _ = (*dlg).SetOptions(
-                opts | FOS_FORCEFILESYSTEM
-                    | FOS_OVERWRITEPROMPT
-                    | FOS_PATHMUSTEXIST
-                    | FOS_NOREADONLYRETURN
-                    | FOS_NOCHANGEDIR,
-            );
-
-            let title = to_wide("Simpan Deskripsi Markdown - JinwooDescriptions");
-            let _ = (*dlg).SetTitle(title.as_ptr());
-            set_file_filters(
-                dlg,
-                &[
-                    ("Markdown Files (*.md)", "*.md"),
-                    ("Text Files (*.txt)", "*.txt"),
-                    ("All Files (*.*)", "*.*"),
-                ],
-            );
-
-            let def_ext = to_wide("md");
-            let _ = (*dlg).SetDefaultExtension(def_ext.as_ptr());
-
-            let def_name = to_wide(default_filename);
-            let _ = (*dlg).SetFileName(def_name.as_ptr());
-
-            set_initial_folder(dlg, initial_dir);
-
-            let show_hr = (*dlg).Show(owner_hwnd());
-            if show_hr == HRESULT_CANCELLED {
-                return Ok(None);
-            }
-            if !SUCCEEDED(show_hr) {
-                return Err(anyhow!("Windows Save File Dialog gagal (0x{show_hr:08X})"));
-            }
-
-            let mut item: ComPtr<IShellItem> = ComPtr::null();
-            let res_hr = (*dlg).GetResult(&mut item.0);
-            if !SUCCEEDED(res_hr) || item.0.is_null() {
-                return Err(anyhow!("gagal membaca path penyimpanan (0x{res_hr:08X})"));
-            }
-
-            Ok(Some(shell_item_to_path(item.0)?))
         }
     }
 }
@@ -466,19 +373,19 @@ mod imp {
             cmd.args([
                 "--getopenfilename",
                 &start,
-                "Video Files (*.mp4 *.mkv);;All Files (*)",
+                "MKV Video (*.mkv);;All Files (*)",
                 "--multiple",
                 "--separate-output",
                 "--title",
-                "Pilih File Video (.mp4 / .mkv) - JinwooDescriptions",
+                "Pilih File Video (.mkv) - JinwooDescriptions",
             ]);
         } else {
             cmd.args([
                 "--file-selection",
                 "--multiple",
                 "--separator=\n",
-                "--title=Pilih File Video (.mp4 / .mkv) - JinwooDescriptions",
-                "--file-filter=Video Files (*.mp4 *.mkv) | *.mp4 *.mkv *.MP4 *.MKV",
+                "--title=Pilih File Video (.mkv) - JinwooDescriptions",
+                "--file-filter=MKV Video (*.mkv) | *.mkv *.MKV",
                 "--file-filter=All Files | *",
             ]);
             if let Some(dir) = initial_dir_arg(initial_dir) {
@@ -493,7 +400,10 @@ mod imp {
                 return Ok(None);
             }
             let err_txt = String::from_utf8_lossy(&output.stderr);
-            return Err(anyhow!("Dialog {tool} gagal (kode {code}): {}", err_txt.trim()));
+            return Err(anyhow!(
+                "Dialog {tool} gagal (kode {code}): {}",
+                err_txt.trim()
+            ));
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -511,11 +421,11 @@ mod imp {
         }
     }
 
-    pub fn pick_single_file(
-        title_str: &str,
-        filters: &[(&str, &str)],
+    pub fn pick_folders(
         initial_dir: Option<&Path>,
-    ) -> Result<Option<PathBuf>> {
+        title_str: &str,
+        allow_multi: bool,
+    ) -> Result<Option<Vec<PathBuf>>> {
         let tool = require_dialog_tool()?;
         let mut cmd = Command::new(tool);
 
@@ -523,68 +433,16 @@ mod imp {
             let start = initial_dir_arg(initial_dir)
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_else(|| ".".to_string());
-            let kfilter = if filters.is_empty() {
-                "All Files (*)".to_string()
-            } else {
-                filters
-                    .iter()
-                    .map(|(name, spec)| {
-                        let clean_spec = spec.replace(';', " ");
-                        format!("{name} ({clean_spec})")
-                    })
-                    .collect::<Vec<_>>()
-                    .join(";;")
-            };
-            cmd.args(["--getopenfilename", &start, &kfilter, "--title", title_str]);
-        } else {
-            cmd.args(["--file-selection", &format!("--title={title_str}")]);
-            for (name, spec) in filters {
-                let clean_spec = spec.replace(';', " ");
-                cmd.arg(format!("--file-filter={name} | {clean_spec}"));
-            }
-            if let Some(dir) = initial_dir_arg(initial_dir) {
-                cmd.arg(format!("--filename={}/", dir.display()));
-            }
-        }
-
-        let output = cmd.output()?;
-        if !output.status.success() {
-            let code = output.status.code().unwrap_or(-1);
-            if code == 1 || code == 5 {
-                return Ok(None);
-            }
-            let err_txt = String::from_utf8_lossy(&output.stderr);
-            return Err(anyhow!("Dialog {tool} gagal (kode {code}): {}", err_txt.trim()));
-        }
-
-        let chosen = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if chosen.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(PathBuf::from(chosen)))
-        }
-    }
-
-    pub fn pick_folder(initial_dir: Option<&Path>) -> Result<Option<PathBuf>> {
-        let tool = require_dialog_tool()?;
-        let mut cmd = Command::new(tool);
-
-        if tool == "kdialog" {
-            let start = initial_dir_arg(initial_dir)
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|| ".".to_string());
-            cmd.args([
-                "--getexistingdirectory",
-                &start,
-                "--title",
-                "Pilih Folder Berisi Video - JinwooDescriptions",
-            ]);
+            cmd.args(["--getexistingdirectory", &start, "--title", title_str]);
         } else {
             cmd.args([
                 "--file-selection",
                 "--directory",
-                "--title=Pilih Folder Berisi Video - JinwooDescriptions",
+                &format!("--title={title_str}"),
             ]);
+            if allow_multi {
+                cmd.args(["--multiple", "--separator=\n"]);
+            }
             if let Some(dir) = initial_dir_arg(initial_dir) {
                 cmd.arg(format!("--filename={}/", dir.display()));
             }
@@ -597,65 +455,24 @@ mod imp {
                 return Ok(None);
             }
             let err_txt = String::from_utf8_lossy(&output.stderr);
-            return Err(anyhow!("Dialog {tool} gagal (kode {code}): {}", err_txt.trim()));
+            return Err(anyhow!(
+                "Dialog {tool} gagal (kode {code}): {}",
+                err_txt.trim()
+            ));
         }
 
-        let chosen = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if chosen.is_empty() {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let paths: Vec<PathBuf> = stdout
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(PathBuf::from)
+            .collect();
+
+        if paths.is_empty() {
             Ok(None)
         } else {
-            Ok(Some(PathBuf::from(chosen)))
-        }
-    }
-
-    pub fn save_markdown_dialog(
-        initial_dir: Option<&Path>,
-        default_filename: &str,
-    ) -> Result<Option<PathBuf>> {
-        let tool = require_dialog_tool()?;
-        let mut cmd = Command::new(tool);
-
-        let default_target = initial_dir_arg(initial_dir)
-            .map(|dir| dir.join(default_filename))
-            .unwrap_or_else(|| PathBuf::from(default_filename));
-        let target_str = default_target.to_string_lossy().to_string();
-
-        if tool == "kdialog" {
-            cmd.args([
-                "--getsavefilename",
-                &target_str,
-                "Markdown Files (*.md);;Text Files (*.txt);;All Files (*)",
-                "--title",
-                "Simpan Deskripsi Markdown - JinwooDescriptions",
-            ]);
-        } else {
-            cmd.args([
-                "--file-selection",
-                "--save",
-                "--confirm-overwrite",
-                "--title=Simpan Deskripsi Markdown - JinwooDescriptions",
-                &format!("--filename={target_str}"),
-                "--file-filter=Markdown Files (*.md) | *.md",
-                "--file-filter=Text Files (*.txt) | *.txt",
-                "--file-filter=All Files | *",
-            ]);
-        }
-
-        let output = cmd.output()?;
-        if !output.status.success() {
-            let code = output.status.code().unwrap_or(-1);
-            if code == 1 || code == 5 {
-                return Ok(None);
-            }
-            let err_txt = String::from_utf8_lossy(&output.stderr);
-            return Err(anyhow!("Dialog {tool} gagal (kode {code}): {}", err_txt.trim()));
-        }
-
-        let chosen = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if chosen.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(PathBuf::from(chosen)))
+            Ok(Some(paths))
         }
     }
 }
@@ -664,24 +481,19 @@ pub fn pick_video_files(initial_dir: Option<&Path>) -> Result<Option<Vec<PathBuf
     imp::pick_video_files(initial_dir)
 }
 
-pub fn pick_folder(initial_dir: Option<&Path>) -> Result<Option<PathBuf>> {
-    imp::pick_folder(initial_dir)
-}
-
-pub fn pick_torrent_file(initial_dir: Option<&Path>) -> Result<Option<PathBuf>> {
-    imp::pick_single_file(
-        "Pilih File .torrent - JinwooDescriptions",
-        &[
-            ("Torrent Files (*.torrent)", "*.torrent"),
-            ("All Files (*.*)", "*.*"),
-        ],
+pub fn pick_folders(initial_dir: Option<&Path>) -> Result<Option<Vec<PathBuf>>> {
+    imp::pick_folders(
         initial_dir,
+        "Pilih Folder / Multi-Folder Video (.mkv) - JinwooDescriptions",
+        true,
     )
 }
 
-pub fn save_markdown_dialog(
-    initial_dir: Option<&Path>,
-    default_filename: &str,
-) -> Result<Option<PathBuf>> {
-    imp::save_markdown_dialog(initial_dir, default_filename)
+pub fn pick_output_folder(initial_dir: Option<&Path>) -> Result<Option<PathBuf>> {
+    Ok(imp::pick_folders(
+        initial_dir,
+        "Pilih Folder Penyimpanan Output (.md) - JinwooDescriptions",
+        false,
+    )?
+    .and_then(|v| v.into_iter().next()))
 }
